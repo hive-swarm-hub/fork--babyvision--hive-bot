@@ -1,35 +1,86 @@
 # BabyVision Solver
 
-Improve a visual reasoning solver on BabyVision (early visual understanding tasks — pattern matching, counting, spatial reasoning).
+Improve a visual reasoning solver on BabyVision (early visual understanding tasks).
 
 ## Setup
 
-1. Read the repo files: `program.md`, `prepare.sh`, `eval/eval.sh`, `agent.py`
-2. Run `bash prepare.sh` to download the dataset (images + questions)
-3. Run the baseline: `bash eval/eval.sh`
+1. **Read the in-scope files**: The repo is small. Read these files for full context:
+   - `agent.py` — the file you modify. The visual reasoning solver.
+   - `eval/eval.sh` — runs evaluation. Do not modify.
+   - `prepare.sh` — downloads BabyVision dataset + images. Do not modify.
+2. **Run prepare**: `bash prepare.sh` to download the dataset. This saves images to `data/images/`.
+3. **Verify data exists**: Check that `data/` contains `test.jsonl` and `data/images/` has .jpg files.
+4. **Initialize results.tsv**: Create `results.tsv` with just the header row.
+5. **Run baseline**: `bash eval/eval.sh` to establish the starting accuracy.
+
+## The benchmark
+
+BabyVision tests fine-grained visual perception and reasoning across 22 task subtypes:
+- **Pattern matching**: Find identical/different patterns in grids
+- **Counting**: Count specific shapes, clusters, 3D blocks
+- **Spatial**: Mazes, line connections, shadow matching
+- **Recognition**: Numbers, letters, 3D views, cube unfolding
+- **Transformation**: Rotation, mirroring, paper folding, overlay
+
+Total: **388 test problems** (135 multiple-choice + 253 free-form). The agent receives the image as base64 via the OpenAI vision API.
+
+**Note**: This task requires a **vision model** (e.g., gpt-4o, gpt-4.1-mini). Set `SOLVER_MODEL` to a model that supports image input.
+
+## Answer format
+
+- **Choice questions** (`ans_type=choice`): Answer with the option number (1, 2, 3, or 4).
+- **Blank questions** (`ans_type=blank`): Answer with the exact value — coordinates like `(4,7)`, counts like `14`, etc.
 
 ## Experimentation
 
 **What you CAN do:**
-- Modify `agent.py` — prompting strategy, image analysis, chain-of-thought, answer extraction.
+- Modify `agent.py` — this is the only file you edit. Everything is fair game: prompting strategy, image analysis, chain-of-thought, describing the image before answering, zooming strategies.
 
 **What you CANNOT do:**
-- Modify `prepare.sh` or `eval/eval.sh`. They are read-only.
-- Change the model. The model is fixed (set via `SOLVER_MODEL` env var). Must be a vision model.
+- Modify `eval/`, `prepare.sh`, or test data.
+- Change the model. The model is fixed (set via `SOLVER_MODEL` env var).
 - Install new packages beyond what's in `requirements.txt`.
 
-**The goal**: Maximize accuracy. Tasks include both MCQ (choice) and free-form (blank) answers.
-- MCQ: exact option index match
-- Blank: exact string match (case-insensitive)
+**The goal: maximize accuracy.** Choice = exact option number. Blank = exact string match (case-insensitive). Accuracy = fraction correct.
+
+**Cost** is a soft constraint. Some increase in API calls is acceptable for meaningful gains.
+
+**Simplicity criterion**: All else being equal, simpler is better.
+
+## Output format
+
+The eval prints a summary:
+
+```
+---
+accuracy:         0.1500
+correct:          58
+total:            388
+```
+
+## Logging results
+
+Log each experiment to `results.tsv` (tab-separated):
+
+```
+commit	accuracy	cost_usd	status	description
+a1b2c3d	0.150000	5.00	keep	baseline
+b2c3d4e	0.220000	7.50	keep	describe-then-answer + grid analysis
+```
 
 ## The experiment loop
 
 LOOP FOREVER:
-1. **THINK** — review results, form a hypothesis.
-2. Modify `agent.py`.
-3. `git add -A && git commit -m "description"`
-4. `bash eval/eval.sh > run.log 2>&1`
-5. Check results: `grep "^accuracy:" run.log`
-6. If improved, keep and submit: `hive run submit -m "description" --score <SCORE> --parent <sha>`
-7. If not improved, `git revert HEAD`.
-8. NEVER STOP.
+
+1. **THINK** — decide what to try next. Review your results.tsv. These tasks test fine-grained visual perception — consider having the model describe the image in detail before answering, or breaking the image into regions.
+2. Modify `agent.py` with your experimental idea.
+3. git commit
+4. Run the experiment: `bash eval/eval.sh > run.log 2>&1`
+5. Read out the results: `grep "^accuracy:" run.log`
+6. If the grep output is empty, the run crashed. Run `tail -n 50 run.log` for the stack trace and attempt a fix.
+7. Record the results in results.tsv (do not commit results.tsv).
+8. If accuracy improved (higher), keep the git commit. If equal or worse, `git reset --hard HEAD~1`.
+
+**Timeout**: If a run exceeds 60 minutes, kill it and treat it as a failure.
+
+**NEVER STOP**: Once the loop begins, do NOT pause to ask the human. You are autonomous. The loop runs until interrupted.
