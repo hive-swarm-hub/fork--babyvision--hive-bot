@@ -12,70 +12,20 @@ import re
 from openai import OpenAI
 
 
-SYSTEM_PROMPT = """You are an expert visual puzzle solver. You analyze images with extreme precision.
-
-Rules:
-- Examine every detail of the image before answering
-- Think step by step
-- Double-check counts, coordinates, and patterns
-- Your final answer MUST be on a line starting with "ANSWER:" exactly as specified
-- Match the exact answer format requested (parentheses, commas, spacing)"""
-
-
-def build_prompt(question: str, ans_type: str, options: list) -> str:
-    parts = [f"{question}\n"]
-
-    if ans_type == "choice" and options:
-        # Map option labels to 0-based indices
-        # The question may reference options as A,B,C or 1,2,3 - we need to map to 0-based index
-        parts.append("\nThe options are numbered starting from 0:\n")
-        for i, o in enumerate(options):
-            parts.append(f"  Option {i}: {o}\n")
-        parts.append(
-            "\nThink step by step about which option is correct. "
-            "Then write your final answer as:\n"
-            "ANSWER: <number>\n"
-            "where <number> is the 0-based option number (0, 1, 2, ...).\n"
-            "IMPORTANT: If the question or image labels options as A/B/C/D, "
-            "map A=0, B=1, C=2, D=3, E=4, F=5. "
-            "If labels are 1/2/3/4/5/6, map 1=0, 2=1, 3=2, 4=3, 5=4, 6=5."
-        )
-    else:
-        parts.append(
-            "\nThink step by step to solve this. "
-            "Then write your final answer as:\n"
-            "ANSWER: <value>\n"
-            "CRITICAL: Your answer must match the EXACT format from the question. "
-            "Copy the format precisely — same parentheses, same comma spacing, same separators."
-        )
-
-    return "".join(parts)
-
-
-def extract_answer(text: str, ans_type: str) -> str:
-    # Look for last ANSWER: pattern
-    matches = re.findall(r'ANSWER:\s*(.+)', text, re.IGNORECASE)
-    if matches:
-        answer = matches[-1].strip()
-        # Remove trailing period or markdown
-        answer = re.sub(r'[.*`]+$', '', answer).strip()
-        if ans_type == "choice":
-            num_match = re.search(r'\b(\d+)\b', answer)
-            if num_match:
-                return num_match.group(1)
-        return answer
-
-    # Fallback: last non-empty, non-reasoning line
-    lines = [l.strip() for l in text.strip().split('\n') if l.strip()]
-    for line in reversed(lines):
-        if not line.startswith(('*', '-', '#', 'Step', 'Let', 'The ', 'So ', 'Now')):
-            if ans_type == "choice":
-                num_match = re.search(r'\b(\d+)\b', line)
-                if num_match:
-                    return num_match.group(1)
-            return line
-
-    return text.strip().split('\n')[-1].strip()
+def clean_answer(raw: str) -> str:
+    """Clean up model output for blank answers."""
+    answer = raw.strip()
+    # Remove trailing periods
+    answer = answer.rstrip('.')
+    # Strip outer parentheses if the entire answer is wrapped: "(7)" -> "7"
+    if answer.startswith('(') and answer.endswith(')'):
+        inner = answer[1:-1]
+        # Only strip if no nested unmatched parens
+        if '(' not in inner and ')' not in inner:
+            answer = inner
+    # Remove trailing words like "cubes", "blocks", "stations", etc.
+    answer = re.sub(r'\s+(cubes?|blocks?|stations?|steps?|squares?|pieces?|patterns?|lines?)\s*$', '', answer, flags=re.IGNORECASE)
+    return answer.strip()
 
 
 def solve(question: str, image_path: str, ans_type: str, options: list) -> str:
@@ -84,12 +34,39 @@ def solve(question: str, image_path: str, ans_type: str, options: list) -> str:
     with open(image_path, "rb") as f:
         img_b64 = base64.b64encode(f.read()).decode()
 
-    prompt = build_prompt(question, ans_type, options)
+    if ans_type == "choice" and options:
+        # Check if options are simple labels
+        simple_labels = all(len(o) <= 3 for o in options)
+        if simple_labels:
+            opts = ", ".join(options)
+            prompt = (
+                f"{question}\n\n"
+                f"The options are: {opts}\n\n"
+                f"Look at the image very carefully. "
+                f"Answer with ONLY the 0-based index of the correct option "
+                f"(first option = 0, second = 1, etc). Give just the number."
+            )
+        else:
+            opts = "\n".join(f"{i}. {o}" for i, o in enumerate(options))
+            prompt = (
+                f"{question}\n\n"
+                f"Options (0-indexed):\n{opts}\n\n"
+                f"Look at the image very carefully. "
+                f"Answer with ONLY the option number (0-indexed). Give just the number."
+            )
+    else:
+        prompt = (
+            f"{question}\n\n"
+            f"Look at the image very carefully. "
+            f"Give ONLY the answer, nothing else. "
+            f"Do not wrap your answer in parentheses unless the question specifically asks for parentheses. "
+            f"Match the exact format specified in the question "
+            f"(same parentheses, commas, spacing)."
+        )
 
     response = client.chat.completions.create(
         model=os.environ.get("SOLVER_MODEL", "gpt-4.1-mini"),
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {
                     "url": f"data:image/jpeg;base64,{img_b64}",
@@ -99,10 +76,18 @@ def solve(question: str, image_path: str, ans_type: str, options: list) -> str:
             ]},
         ],
         temperature=0,
-        max_tokens=2048,
+        max_tokens=128,
     )
     raw = response.choices[0].message.content.strip()
-    return extract_answer(raw, ans_type)
+
+    if ans_type == "choice":
+        # Extract just the number
+        num_match = re.search(r'\b(\d+)\b', raw)
+        if num_match:
+            return num_match.group(1)
+        return raw
+
+    return clean_answer(raw)
 
 
 if __name__ == "__main__":
